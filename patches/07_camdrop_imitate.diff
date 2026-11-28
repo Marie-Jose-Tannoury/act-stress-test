@@ -1,0 +1,20 @@
+--- /path/to/home/act_exp/imitate_episodes.py.bak07	2026-11-20 14:43:39.499640668 +0100
++++ /path/to/home/act_exp/imitate_episodes.py	2026-11-20 14:43:39.500640677 +0100
+@@ -1,3 +1,7 @@
++import os  # [patch07]
++BLACKOUT_T = int(os.environ.get('BLACKOUT_T', '-1'))
++BLACKOUT_LEN = int(os.environ.get('BLACKOUT_LEN', '0'))
++if BLACKOUT_LEN > 0: print(f'[patch07] BLACKOUT_T={BLACKOUT_T} BLACKOUT_LEN={BLACKOUT_LEN}', flush=True)
+ import torch
+ import numpy as np
+ import os
+@@ -243,6 +247,9 @@
+                 qpos = torch.from_numpy(qpos).float().cuda().unsqueeze(0)
+                 qpos_history[:, t] = qpos
+                 curr_image = get_image(ts, camera_names)
++                if BLACKOUT_LEN > 0 and BLACKOUT_T <= t < BLACKOUT_T + BLACKOUT_LEN:  # [patch07]
++                    if t == BLACKOUT_T: print(f"BLACKOUT start t={t} len={BLACKOUT_LEN}", flush=True)
++                    curr_image = torch.zeros_like(curr_image)
+ 
+                 ### query policy
+                 if config['policy_class'] == "ACT":

@@ -1,0 +1,10 @@
+--- policy.py.bak09	2026-11-22 18:40:23.802307534 +0100
++++ policy.py	2026-11-22 18:40:23.815307647 +0100
+@@ -78,6 +78,7 @@
+         if actions is not None:
+             if 'shift' in AUG: image = _shift_images(image, AUG_PAD)
+             if 'color' in AUG: image = _color_jitter(image)
++            if 'noise' in AUG: image = (image + 0.08 * torch.rand(image.shape[0], *([1] * (image.dim() - 1)), device=image.device) * torch.randn_like(image)).clamp(0, 1)  # [patch09]
+         elif TEST_CORRUPT:
+             image = _test_corrupt(image, TEST_CORRUPT)
+         image = normalize(image)

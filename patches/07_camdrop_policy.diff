@@ -1,0 +1,21 @@
+--- /path/to/home/act_exp/policy.py.bak07	2026-11-20 14:43:39.498640660 +0100
++++ /path/to/home/act_exp/policy.py	2026-11-20 14:43:39.500640677 +0100
+@@ -1,3 +1,7 @@
++import os  # [patch07]
++import torch
++CAM_DROPOUT = float(os.environ.get('CAM_DROPOUT', '0'))
++print(f'[patch07] CAM_DROPOUT={CAM_DROPOUT}', flush=True)
+ import torch
+ import torch.nn as nn
+ from torch.nn import functional as F
+@@ -22,6 +26,10 @@
+         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                                          std=[0.229, 0.224, 0.225])
+         image, qpos = apply_input_mode(getattr(self, 'input_mode', 'full'), image, qpos)
++        # [patch07] camera dropout, training only (actions given). Black = zeros before normalization.
++        if actions is not None and CAM_DROPOUT > 0:
++            keep = (torch.rand(image.shape[0], *([1] * (image.dim() - 1)), device=image.device) > CAM_DROPOUT).to(image.dtype)
++            image = image * keep
+         image = normalize(image)
+         if actions is not None: # training time
+             actions = actions[:, :self.model.num_queries]

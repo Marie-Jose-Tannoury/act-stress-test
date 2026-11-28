@@ -1,0 +1,170 @@
+diff --git a/constants.py b/constants.py
+index f445350..dadd83d 100644
+--- a/constants.py
++++ b/constants.py
+@@ -1,7 +1,7 @@
+ import pathlib
+ 
+ ### Task parameters
+-DATA_DIR = '<put your data dir here>'
++DATA_DIR = '/path/to/home/act_data'
+ SIM_TASK_CONFIGS = {
+     'sim_transfer_cube_scripted':{
+         'dataset_dir': DATA_DIR + '/sim_transfer_cube_scripted',
+@@ -74,3 +74,7 @@ PUPPET_POS2JOINT = lambda x: PUPPET_GRIPPER_POSITION_NORMALIZE_FN(x) * (PUPPET_G
+ PUPPET_JOINT2POS = lambda x: PUPPET_GRIPPER_POSITION_UNNORMALIZE_FN((x - PUPPET_GRIPPER_JOINT_CLOSE) / (PUPPET_GRIPPER_JOINT_OPEN - PUPPET_GRIPPER_JOINT_CLOSE))
+ 
+ MASTER_GRIPPER_JOINT_MID = (MASTER_GRIPPER_JOINT_OPEN + MASTER_GRIPPER_JOINT_CLOSE)/2
++
++# ===== Messy-demo datasets (our project) =====
++for _name in ['sim_transfer_cube_pauses', 'sim_transfer_cube_multimodal']:
++    SIM_TASK_CONFIGS[_name] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], dataset_dir=DATA_DIR + '/' + _name)
+diff --git a/detr/main.py b/detr/main.py
+index 3c4a339..ddb137b 100644
+--- a/detr/main.py
++++ b/detr/main.py
+@@ -63,6 +63,8 @@ def get_args_parser():
+     parser.add_argument('--kl_weight', action='store', type=int, help='KL Weight', required=False)
+     parser.add_argument('--chunk_size', action='store', type=int, help='chunk_size', required=False)
+     parser.add_argument('--temporal_agg', action='store_true')
++    parser.add_argument('--no_cvae', action='store_true')
++    parser.add_argument('--use_last_dec_layer', action='store_true')
+ 
+     return parser
+ 
+diff --git a/detr/models/detr_vae.py b/detr/models/detr_vae.py
+index bccfca7..f05c351 100644
+--- a/detr/models/detr_vae.py
++++ b/detr/models/detr_vae.py
+@@ -85,7 +85,7 @@ class DETRVAE(nn.Module):
+         is_training = actions is not None # train or val
+         bs, _ = qpos.shape
+         ### Obtain latent z from action sequence
+-        if is_training:
++        if is_training and not self.no_cvae:
+             # project action sequence to embedding dim, and concat with a CLS token
+             action_embed = self.encoder_action_proj(actions) # (bs, seq, hidden_dim)
+             qpos_embed = self.encoder_joint_proj(qpos)  # (bs, hidden_dim)
+@@ -128,12 +128,12 @@ class DETRVAE(nn.Module):
+             # fold camera dimension into width dimension
+             src = torch.cat(all_cam_features, axis=3)
+             pos = torch.cat(all_cam_pos, axis=3)
+-            hs = self.transformer(src, None, self.query_embed.weight, pos, latent_input, proprio_input, self.additional_pos_embed.weight)[0]
++            hs = self.transformer(src, None, self.query_embed.weight, pos, latent_input, proprio_input, self.additional_pos_embed.weight)[self.dec_out_idx]
+         else:
+             qpos = self.input_proj_robot_state(qpos)
+             env_state = self.input_proj_env_state(env_state)
+             transformer_input = torch.cat([qpos, env_state], axis=1) # seq length = 2
+-            hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[0]
++            hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[self.dec_out_idx]
+         a_hat = self.action_head(hs)
+         is_pad_hat = self.is_pad_head(hs)
+         return a_hat, is_pad_hat, [mu, logvar]
+@@ -240,6 +240,10 @@ def build(args):
+ 
+     encoder = build_encoder(args)
+ 
++    DETRVAE.dec_out_idx = -1 if getattr(args, 'use_last_dec_layer', False) else 0
++    print(f'dec_layers={args.dec_layers} | decoder output index used: {DETRVAE.dec_out_idx}')
++    DETRVAE.no_cvae = getattr(args, 'no_cvae', False)
++    print(f'no_cvae={DETRVAE.no_cvae}')
+     model = DETRVAE(
+         backbones,
+         transformer,
+diff --git a/imitate_episodes.py b/imitate_episodes.py
+index 34f9a37..829a2f8 100644
+--- a/imitate_episodes.py
++++ b/imitate_episodes.py
+@@ -52,7 +52,7 @@ def main(args):
+     backbone = 'resnet18'
+     if policy_class == 'ACT':
+         enc_layers = 4
+-        dec_layers = 7
++        dec_layers = args['dec_layers']
+         nheads = 8
+         policy_config = {'lr': args['lr'],
+                          'num_queries': args['chunk_size'],
+@@ -62,7 +62,7 @@ def main(args):
+                          'lr_backbone': lr_backbone,
+                          'backbone': backbone,
+                          'enc_layers': enc_layers,
+-                         'dec_layers': dec_layers,
++                         'dec_layers': dec_layers, 'use_last_dec_layer': args['use_last_dec_layer'], 'no_cvae': args['no_cvae'],
+                          'nheads': nheads,
+                          'camera_names': camera_names,
+                          }
+@@ -431,5 +431,8 @@ if __name__ == '__main__':
+     parser.add_argument('--hidden_dim', action='store', type=int, help='hidden_dim', required=False)
+     parser.add_argument('--dim_feedforward', action='store', type=int, help='dim_feedforward', required=False)
+     parser.add_argument('--temporal_agg', action='store_true')
++    parser.add_argument('--no_cvae', action='store_true', help='train without CVAE: z=0 always, no KL')
++    parser.add_argument('--dec_layers', action='store', type=int, default=7, help='decoder layers (paper: 7)')
++    parser.add_argument('--use_last_dec_layer', action='store_true', help='use LAST decoder layer (original uses FIRST)')
+     
+     main(vars(parser.parse_args()))
+diff --git a/policy.py b/policy.py
+index 7b091e5..c319007 100644
+--- a/policy.py
++++ b/policy.py
+@@ -69,6 +69,8 @@ class CNNMLPPolicy(nn.Module):
+         return self.optimizer
+ 
+ def kl_divergence(mu, logvar):
++    if mu is None:  # --no_cvae: no latent distribution, KL = 0
++        z = torch.zeros(1, device='cuda'); return z, z, z
+     batch_size = mu.size(0)
+     assert batch_size != 0
+     if mu.data.ndimension() == 4:
+diff --git a/scripted_policy.py b/scripted_policy.py
+index 4fd8f00..601efb5 100644
+--- a/scripted_policy.py
++++ b/scripted_policy.py
+@@ -192,3 +192,48 @@ if __name__ == '__main__':
+     test_task_name = 'sim_transfer_cube_scripted'
+     test_policy(test_task_name)
+ 
++
++
++# ===== MESSY DEMOS (our project). Inactive unless env var MESSY is set. =====
++import os as _os
++_ORIG_PAT_GEN = PickAndTransferPolicy.generate_trajectory
++
++def _insert_pause(policy, T, d):
++    """Both arms freeze at time T for d steps; later waypoints shift by d."""
++    for name in ('left_trajectory', 'right_trajectory'):
++        traj = getattr(policy, name)
++        k = max(i for i, w in enumerate(traj) if w['t'] < T)
++        xyz, quat, grip = policy.interpolate(traj[k], traj[k + 1], T)
++        for w in traj[k + 1:]:
++            w['t'] += d
++        hold = [{'t': T, 'xyz': np.array(xyz), 'quat': np.array(quat), 'gripper': grip},
++                {'t': T + d, 'xyz': np.array(xyz), 'quat': np.array(quat), 'gripper': grip}]
++        traj[k + 1:k + 1] = hold
++
++def _messy_generate_trajectory(self, ts_first):
++    _ORIG_PAT_GEN(self, ts_first)
++    mode = _os.environ.get('MESSY', '')
++    info = {'mode': mode}
++    if mode == 'multimodal':   # 50%: handover point 10 cm higher
++        assert len(self.left_trajectory) == 6 and len(self.right_trajectory) == 9, 'unexpected waypoints'
++        high = np.random.rand() < 0.5
++        dz = np.array([0, 0, 0.10 if high else 0.0])
++        for w in self.left_trajectory[1:]:
++            w['xyz'] = w['xyz'] + dz
++        for w in self.right_trajectory[4:]:
++            w['xyz'] = w['xyz'] + dz
++        info['style'] = 'high' if high else 'low'
++    elif mode == 'pauses':     # 50%: both arms freeze 10-40 steps at a random time in [100, 290]
++        if np.random.rand() < 0.5:
++            used = {w['t'] for w in self.left_trajectory + self.right_trajectory}
++            T = int(np.random.choice([t for t in range(100, 291) if t not in used]))
++            d = int(np.random.randint(10, 41))
++            _insert_pause(self, T, d)
++            info.update(pause_start=T, pause_len=d)
++        else:
++            info['pause_start'] = None
++    if mode:
++        print(f"MESSY {info}")
++    self.messy_info = info
++
++PickAndTransferPolicy.generate_trajectory = _messy_generate_trajectory

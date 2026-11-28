@@ -1,0 +1,275 @@
+diff --git a/constants.py b/constants.py
+index f445350..fa4fd97 100644
+--- a/constants.py
++++ b/constants.py
+@@ -1,7 +1,7 @@
+ import pathlib
+ 
+ ### Task parameters
+-DATA_DIR = '<put your data dir here>'
++DATA_DIR = '/path/to/home/act_data'
+ SIM_TASK_CONFIGS = {
+     'sim_transfer_cube_scripted':{
+         'dataset_dir': DATA_DIR + '/sim_transfer_cube_scripted',
+@@ -74,3 +74,13 @@ PUPPET_POS2JOINT = lambda x: PUPPET_GRIPPER_POSITION_NORMALIZE_FN(x) * (PUPPET_G
+ PUPPET_JOINT2POS = lambda x: PUPPET_GRIPPER_POSITION_UNNORMALIZE_FN((x - PUPPET_GRIPPER_JOINT_CLOSE) / (PUPPET_GRIPPER_JOINT_OPEN - PUPPET_GRIPPER_JOINT_CLOSE))
+ 
+ MASTER_GRIPPER_JOINT_MID = (MASTER_GRIPPER_JOINT_OPEN + MASTER_GRIPPER_JOINT_CLOSE)/2
++
++# ===== Messy-demo datasets (our project) =====
++for _name in ['sim_transfer_cube_pauses', 'sim_transfer_cube_multimodal']:
++    SIM_TASK_CONFIGS[_name] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], dataset_dir=DATA_DIR + '/' + _name)
++
++# ===== Data-efficiency datasets (our project) =====
++for _n in [5, 10, 25]:     # subsets of the existing 50 scripted demos
++    SIM_TASK_CONFIGS[f'sim_transfer_cube_scripted_n{_n}'] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], num_episodes=_n)
++for _n in [100, 200]:      # subsets of a new 200-demo dataset
++    SIM_TASK_CONFIGS[f'sim_transfer_cube_scripted_n{_n}'] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], num_episodes=_n, dataset_dir=DATA_DIR + '/sim_transfer_cube_scripted_200')
+diff --git a/detr/main.py b/detr/main.py
+index 3c4a339..08a97a0 100644
+--- a/detr/main.py
++++ b/detr/main.py
+@@ -63,6 +63,10 @@ def get_args_parser():
+     parser.add_argument('--kl_weight', action='store', type=int, help='KL Weight', required=False)
+     parser.add_argument('--chunk_size', action='store', type=int, help='chunk_size', required=False)
+     parser.add_argument('--temporal_agg', action='store_true')
++    parser.add_argument('--perturb_t', action='store', type=int, default=-1)
++    parser.add_argument('--input_mode', action='store', type=str, default='full')
++    parser.add_argument('--no_cvae', action='store_true')
++    parser.add_argument('--use_last_dec_layer', action='store_true')
+ 
+     return parser
+ 
+diff --git a/detr/models/detr_vae.py b/detr/models/detr_vae.py
+index bccfca7..f05c351 100644
+--- a/detr/models/detr_vae.py
++++ b/detr/models/detr_vae.py
+@@ -85,7 +85,7 @@ class DETRVAE(nn.Module):
+         is_training = actions is not None # train or val
+         bs, _ = qpos.shape
+         ### Obtain latent z from action sequence
+-        if is_training:
++        if is_training and not self.no_cvae:
+             # project action sequence to embedding dim, and concat with a CLS token
+             action_embed = self.encoder_action_proj(actions) # (bs, seq, hidden_dim)
+             qpos_embed = self.encoder_joint_proj(qpos)  # (bs, hidden_dim)
+@@ -128,12 +128,12 @@ class DETRVAE(nn.Module):
+             # fold camera dimension into width dimension
+             src = torch.cat(all_cam_features, axis=3)
+             pos = torch.cat(all_cam_pos, axis=3)
+-            hs = self.transformer(src, None, self.query_embed.weight, pos, latent_input, proprio_input, self.additional_pos_embed.weight)[0]
++            hs = self.transformer(src, None, self.query_embed.weight, pos, latent_input, proprio_input, self.additional_pos_embed.weight)[self.dec_out_idx]
+         else:
+             qpos = self.input_proj_robot_state(qpos)
+             env_state = self.input_proj_env_state(env_state)
+             transformer_input = torch.cat([qpos, env_state], axis=1) # seq length = 2
+-            hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[0]
++            hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[self.dec_out_idx]
+         a_hat = self.action_head(hs)
+         is_pad_hat = self.is_pad_head(hs)
+         return a_hat, is_pad_hat, [mu, logvar]
+@@ -240,6 +240,10 @@ def build(args):
+ 
+     encoder = build_encoder(args)
+ 
++    DETRVAE.dec_out_idx = -1 if getattr(args, 'use_last_dec_layer', False) else 0
++    print(f'dec_layers={args.dec_layers} | decoder output index used: {DETRVAE.dec_out_idx}')
++    DETRVAE.no_cvae = getattr(args, 'no_cvae', False)
++    print(f'no_cvae={DETRVAE.no_cvae}')
+     model = DETRVAE(
+         backbones,
+         transformer,
+diff --git a/imitate_episodes.py b/imitate_episodes.py
+index 34f9a37..15a71b9 100644
+--- a/imitate_episodes.py
++++ b/imitate_episodes.py
+@@ -52,7 +52,7 @@ def main(args):
+     backbone = 'resnet18'
+     if policy_class == 'ACT':
+         enc_layers = 4
+-        dec_layers = 7
++        dec_layers = args['dec_layers']
+         nheads = 8
+         policy_config = {'lr': args['lr'],
+                          'num_queries': args['chunk_size'],
+@@ -62,7 +62,7 @@ def main(args):
+                          'lr_backbone': lr_backbone,
+                          'backbone': backbone,
+                          'enc_layers': enc_layers,
+-                         'dec_layers': dec_layers,
++                         'dec_layers': dec_layers, 'use_last_dec_layer': args['use_last_dec_layer'], 'no_cvae': args['no_cvae'], 'input_mode': args['input_mode'],
+                          'nheads': nheads,
+                          'camera_names': camera_names,
+                          }
+@@ -83,7 +83,7 @@ def main(args):
+         'policy_config': policy_config,
+         'task_name': task_name,
+         'seed': args['seed'],
+-        'temporal_agg': args['temporal_agg'],
++        'temporal_agg': args['temporal_agg'], 'perturb_t': args['perturb_t'],
+         'camera_names': camera_names,
+         'real_robot': not is_sim
+     }
+@@ -160,6 +160,7 @@ def eval_bc(config, ckpt_name, save_episode=True):
+     max_timesteps = config['episode_len']
+     task_name = config['task_name']
+     temporal_agg = config['temporal_agg']
++    perturb_t = config.get('perturb_t', -1)
+     onscreen_cam = 'angle'
+ 
+     # load policy and stats
+@@ -271,6 +272,16 @@ def eval_bc(config, ckpt_name, save_episode=True):
+ 
+                 ### step the environment
+                 ts = env.step(target_qpos)
++                if perturb_t >= 0 and t == perturb_t:  # our project: teleport the cube mid-episode
++                    assert env._physics.data.qpos.shape[0] == 23, 'perturbation only implemented for transfer cube'
++                    old_xyz = env._physics.data.qpos[-7:-4].copy()
++                    for _ in range(100):
++                        new_pose = sample_box_pose()
++                        if np.linalg.norm(new_pose[:3] - old_xyz) >= 0.05: break
++                    env._physics.data.qpos[-7:] = new_pose
++                    env._physics.data.qvel[-6:] = 0
++                    env._physics.forward()
++                    print(f'PERTURB rollout {rollout_id}: t={t} cube {np.round(old_xyz, 3)} -> {np.round(new_pose[:3], 3)}')
+ 
+                 ### for visualization
+                 qpos_list.append(qpos_numpy)
+@@ -289,7 +300,7 @@ def eval_bc(config, ckpt_name, save_episode=True):
+         highest_rewards.append(episode_highest_reward)
+         print(f'Rollout {rollout_id}\n{episode_return=}, {episode_highest_reward=}, {env_max_reward=}, Success: {episode_highest_reward==env_max_reward}')
+ 
+-        if save_episode:
++        if save_episode and rollout_id < 5:  # our project: keep 5 videos per eval (storage)
+             save_videos(image_list, DT, video_path=os.path.join(ckpt_dir, f'video{rollout_id}.mp4'))
+ 
+     success_rate = np.mean(np.array(highest_rewards) == env_max_reward)
+@@ -431,5 +442,10 @@ if __name__ == '__main__':
+     parser.add_argument('--hidden_dim', action='store', type=int, help='hidden_dim', required=False)
+     parser.add_argument('--dim_feedforward', action='store', type=int, help='dim_feedforward', required=False)
+     parser.add_argument('--temporal_agg', action='store_true')
++    parser.add_argument('--perturb_t', action='store', type=int, default=-1, help='eval: teleport cube at this step (-1 = off)')
++    parser.add_argument('--input_mode', action='store', type=str, default='full', help='full|blind|noqpos|gray|half|quarter')
++    parser.add_argument('--no_cvae', action='store_true', help='train without CVAE: z=0 always, no KL')
++    parser.add_argument('--dec_layers', action='store', type=int, default=7, help='decoder layers (paper: 7)')
++    parser.add_argument('--use_last_dec_layer', action='store_true', help='use LAST decoder layer (original uses FIRST)')
+     
+     main(vars(parser.parse_args()))
+diff --git a/policy.py b/policy.py
+index 7b091e5..8d2c073 100644
+--- a/policy.py
++++ b/policy.py
+@@ -1,3 +1,4 @@
++import torch
+ import torch.nn as nn
+ from torch.nn import functional as F
+ import torchvision.transforms as transforms
+@@ -13,12 +14,14 @@ class ACTPolicy(nn.Module):
+         self.model = model # CVAE decoder
+         self.optimizer = optimizer
+         self.kl_weight = args_override['kl_weight']
++        self.input_mode = args_override.get('input_mode', 'full'); print(f'input_mode={self.input_mode}')
+         print(f'KL Weight {self.kl_weight}')
+ 
+     def __call__(self, qpos, image, actions=None, is_pad=None):
+         env_state = None
+         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                                          std=[0.229, 0.224, 0.225])
++        image, qpos = apply_input_mode(getattr(self, 'input_mode', 'full'), image, qpos)
+         image = normalize(image)
+         if actions is not None: # training time
+             actions = actions[:, :self.model.num_queries]
+@@ -52,6 +55,7 @@ class CNNMLPPolicy(nn.Module):
+         env_state = None # TODO
+         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                                          std=[0.229, 0.224, 0.225])
++        image, qpos = apply_input_mode(getattr(self, 'input_mode', 'full'), image, qpos)
+         image = normalize(image)
+         if actions is not None: # training time
+             actions = actions[:, 0]
+@@ -69,6 +73,8 @@ class CNNMLPPolicy(nn.Module):
+         return self.optimizer
+ 
+ def kl_divergence(mu, logvar):
++    if mu is None:  # --no_cvae: no latent distribution, KL = 0
++        z = torch.zeros(1, device='cuda'); return z, z, z
+     batch_size = mu.size(0)
+     assert batch_size != 0
+     if mu.data.ndimension() == 4:
+@@ -82,3 +88,23 @@ def kl_divergence(mu, logvar):
+     mean_kld = klds.mean(1).mean(0, True)
+ 
+     return total_kld, dimension_wise_kld, mean_kld
++
++
++# ===== input ablations (our project) =====
++def apply_input_mode(mode, image, qpos):
++    """image: [B, n_cam, 3, H, W] in [0, 1]; qpos: [B, 14]. Applied identically in training and evaluation."""
++    import torch.nn.functional as F
++    if mode == 'full':
++        return image, qpos
++    if mode == 'blind':
++        return torch.zeros_like(image), qpos
++    if mode == 'noqpos':
++        return image, torch.zeros_like(qpos)
++    if mode == 'gray':
++        return image.mean(dim=2, keepdim=True).expand_as(image).contiguous(), qpos
++    if mode in ('half', 'quarter'):
++        f = 2 if mode == 'half' else 4
++        B, N, C, H, W = image.shape
++        x = F.interpolate(image.reshape(B * N, C, H, W), size=(H // f, W // f), mode='bilinear', align_corners=False)
++        return x.reshape(B, N, C, H // f, W // f), qpos
++    raise ValueError(f'unknown input_mode {mode}')
+diff --git a/scripted_policy.py b/scripted_policy.py
+index 4fd8f00..601efb5 100644
+--- a/scripted_policy.py
++++ b/scripted_policy.py
+@@ -192,3 +192,48 @@ if __name__ == '__main__':
+     test_task_name = 'sim_transfer_cube_scripted'
+     test_policy(test_task_name)
+ 
++
++
++# ===== MESSY DEMOS (our project). Inactive unless env var MESSY is set. =====
++import os as _os
++_ORIG_PAT_GEN = PickAndTransferPolicy.generate_trajectory
++
++def _insert_pause(policy, T, d):
++    """Both arms freeze at time T for d steps; later waypoints shift by d."""
++    for name in ('left_trajectory', 'right_trajectory'):
++        traj = getattr(policy, name)
++        k = max(i for i, w in enumerate(traj) if w['t'] < T)
++        xyz, quat, grip = policy.interpolate(traj[k], traj[k + 1], T)
++        for w in traj[k + 1:]:
++            w['t'] += d
++        hold = [{'t': T, 'xyz': np.array(xyz), 'quat': np.array(quat), 'gripper': grip},
++                {'t': T + d, 'xyz': np.array(xyz), 'quat': np.array(quat), 'gripper': grip}]
++        traj[k + 1:k + 1] = hold
++
++def _messy_generate_trajectory(self, ts_first):
++    _ORIG_PAT_GEN(self, ts_first)
++    mode = _os.environ.get('MESSY', '')
++    info = {'mode': mode}
++    if mode == 'multimodal':   # 50%: handover point 10 cm higher
++        assert len(self.left_trajectory) == 6 and len(self.right_trajectory) == 9, 'unexpected waypoints'
++        high = np.random.rand() < 0.5
++        dz = np.array([0, 0, 0.10 if high else 0.0])
++        for w in self.left_trajectory[1:]:
++            w['xyz'] = w['xyz'] + dz
++        for w in self.right_trajectory[4:]:
++            w['xyz'] = w['xyz'] + dz
++        info['style'] = 'high' if high else 'low'
++    elif mode == 'pauses':     # 50%: both arms freeze 10-40 steps at a random time in [100, 290]
++        if np.random.rand() < 0.5:
++            used = {w['t'] for w in self.left_trajectory + self.right_trajectory}
++            T = int(np.random.choice([t for t in range(100, 291) if t not in used]))
++            d = int(np.random.randint(10, 41))
++            _insert_pause(self, T, d)
++            info.update(pause_start=T, pause_len=d)
++        else:
++            info['pause_start'] = None
++    if mode:
++        print(f"MESSY {info}")
++    self.messy_info = info
++
++PickAndTransferPolicy.generate_trajectory = _messy_generate_trajectory

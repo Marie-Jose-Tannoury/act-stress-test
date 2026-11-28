@@ -1,0 +1,66 @@
+--- /path/to/home/act_exp/policy.py.bak08	2026-11-20 14:46:00.259831494 +0100
++++ /path/to/home/act_exp/policy.py	2026-11-20 14:46:00.259831494 +0100
+@@ -2,6 +2,50 @@
+ import torch
+ CAM_DROPOUT = float(os.environ.get('CAM_DROPOUT', '0'))
+ print(f'[patch07] CAM_DROPOUT={CAM_DROPOUT}', flush=True)
++import torch.nn.functional as _F  # [patch08]
++AUG = [a for a in os.environ.get('AUG', '').split(',') if a]
++TEST_CORRUPT = os.environ.get('TEST_CORRUPT', '')
++print(f'[patch08] AUG={AUG} TEST_CORRUPT={TEST_CORRUPT!r}', flush=True)
++AUG_PAD = 24
++TEST_SHIFT = 20
++
++def _shift_images(image, pad, fixed=None):
++    # image: (B, num_cam, C, H, W) in [0, 1]
++    B, N, C, H, W = image.shape
++    x = _F.pad(image.reshape(B * N, C, H, W), (pad, pad, pad, pad), mode='replicate')
++    out = []
++    for i in range(B * N):
++        if fixed is None:
++            ox, oy = [int(v) for v in torch.randint(0, 2 * pad + 1, (2,))]
++        else:
++            ox, oy = pad + fixed, pad + fixed
++        out.append(x[i, :, oy:oy + H, ox:ox + W])
++    return torch.stack(out).reshape(B, N, C, H, W)
++
++def _color_jitter(image):
++    B = image.shape[0]
++    shp = (B,) + (1,) * (image.dim() - 1)
++    def u(lo, hi, s=shp):
++        return torch.empty(s, device=image.device, dtype=image.dtype).uniform_(lo, hi)
++    x = image * u(0.7, 1.3)                                    # brightness
++    m = x.mean(dim=(-3, -2, -1), keepdim=True)
++    x = (x - m) * u(0.7, 1.3) + m                              # contrast
++    g = x.mean(dim=-3, keepdim=True)
++    x = (x - g) * u(0.7, 1.3) + g                              # saturation
++    x = x * u(0.9, 1.1, (B,) + (1,) * (image.dim() - 4) + (3, 1, 1))  # per-channel tint
++    return x.clamp(0, 1)
++
++def _test_corrupt(image, name):
++    if name == 'dark':
++        return image * 0.6
++    if name == 'tint':
++        gain = torch.tensor([1.25, 1.0, 0.75], device=image.device, dtype=image.dtype)
++        return (image * gain.view(*([1] * (image.dim() - 3)), 3, 1, 1)).clamp(0, 1)
++    if name == 'shift':
++        return _shift_images(image, TEST_SHIFT, fixed=TEST_SHIFT)
++    if name == 'noise':
++        return (image + 0.05 * torch.randn_like(image)).clamp(0, 1)
++    raise ValueError(f'unknown TEST_CORRUPT {name}')
+ import torch
+ import torch.nn as nn
+ from torch.nn import functional as F
+@@ -30,6 +74,12 @@
+         if actions is not None and CAM_DROPOUT > 0:
+             keep = (torch.rand(image.shape[0], *([1] * (image.dim() - 1)), device=image.device) > CAM_DROPOUT).to(image.dtype)
+             image = image * keep
++        # [patch08] augmentation (training) / corruption (test only)
++        if actions is not None:
++            if 'shift' in AUG: image = _shift_images(image, AUG_PAD)
++            if 'color' in AUG: image = _color_jitter(image)
++        elif TEST_CORRUPT:
++            image = _test_corrupt(image, TEST_CORRUPT)
+         image = normalize(image)
+         if actions is not None: # training time
+             actions = actions[:, :self.model.num_queries]

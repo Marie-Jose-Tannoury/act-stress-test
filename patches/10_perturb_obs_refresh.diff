@@ -1,0 +1,11 @@
+--- imitate_episodes.py.bak10	2026-11-27 16:04:36.579283089 +0100
++++ imitate_episodes.py	2026-11-27 16:04:36.766284643 +0100
+@@ -288,6 +288,8 @@
+                     env._physics.data.qpos[-7:] = new_pose
+                     env._physics.data.qvel[-6:] = 0
+                     env._physics.forward()
++                    ts = ts._replace(observation=env._task.get_observation(env._physics))  # [patch10] refresh observation after teleport
++                    print(f'PERTURB obs refreshed: cube in observation = {np.round(ts.observation["env_state"][:3], 3)}')  # [patch10]
+                     print(f'PERTURB rollout {rollout_id}: t={t} cube {np.round(old_xyz, 3)} -> {np.round(new_pose[:3], 3)}')
+ 
+                 ### for visualization

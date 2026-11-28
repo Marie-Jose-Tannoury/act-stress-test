@@ -1,0 +1,32 @@
+--- record_sim_episodes.py.bak14	2026-11-28 11:12:17.207820709 +0100
++++ record_sim_episodes.py	2026-11-28 11:12:17.319821667 +0100
+@@ -66,6 +66,12 @@
+         print('Rollout out EE space scripted policy')
+         # setup the environment
+         env = make_ee_sim_env(task_name)
++        cube_rgb = None  # [patch14] random cube colour per demo
++        if os.environ.get('RANDOM_CUBE_COLOR'):
++            import colorsys
++            cube_rgb = colorsys.hsv_to_rgb(np.random.rand(), np.random.rand(), np.random.uniform(0.35, 1.0))
++            env._physics.model.geom_rgba[env._physics.model.name2id('red_box', 'geom'), :3] = cube_rgb
++            print(f'RANDOM COLOUR demo: rgb={np.round(cube_rgb, 2)}')
+         ts = env.reset()
+         episode = [ts]
+         policy = policy_cls(inject_noise)
+@@ -116,6 +122,8 @@
+         # setup the environment
+         print('Replaying joint commands')
+         env = make_sim_env(task_name)
++        if cube_rgb is not None:  # [patch14] same colour in the recorded replay
++            env._physics.model.geom_rgba[env._physics.model.name2id('red_box', 'geom'), :3] = cube_rgb
+         BOX_POSE[0] = subtask_info # make sure the sim_env has the same object configurations as ee_sim_env
+         ts = env.reset()
+ 
+--- constants.py.bak14	2026-11-28 11:12:17.211820743 +0100
++++ constants.py	2026-11-28 11:12:17.319821667 +0100
+@@ -89,3 +89,5 @@
+ # ===== Recovery-demo dataset (our project) =====
+ SIM_TASK_CONFIGS['sim_transfer_cube_recovery'] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], dataset_dir=DATA_DIR + '/sim_transfer_cube_recovery')
+ SIM_TASK_CONFIGS['sim_transfer_cube_recovery100'] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], num_episodes=100, dataset_dir=DATA_DIR + '/sim_transfer_cube_recovery_100')
++
++SIM_TASK_CONFIGS['sim_transfer_cube_randcolor'] = dict(SIM_TASK_CONFIGS['sim_transfer_cube_scripted'], dataset_dir=DATA_DIR + '/sim_transfer_cube_randcolor')  # [patch14]

@@ -1,0 +1,28 @@
+--- /path/to/home/act_exp/utils.py.bak12	2026-11-27 16:29:45.776888296 +0100
++++ /path/to/home/act_exp/utils.py	2026-11-27 16:29:45.777888304 +0100
+@@ -15,6 +15,14 @@
+         self.camera_names = camera_names
+         self.norm_stats = norm_stats
+         self.is_sim = None
++        self.teleports = None  # [patch12]
++        if os.environ.get('RECOVERY_MASK') == '1':
++            import json
++            _tp = os.path.join(dataset_dir, 'teleports.json')
++            assert os.path.exists(_tp), f'RECOVERY_MASK=1 but {_tp} is missing'
++            self.teleports = {int(k): v for k, v in json.load(open(_tp)).items()}
++            _n = sum(self.teleports.get(int(e)) is not None for e in episode_ids)
++            print(f'[patch12] RECOVERY_MASK on: {_n} / {len(episode_ids)} episodes in this split have a teleport', flush=True)
+         self.__getitem__(0) # initialize self.is_sim
+ 
+     def __len__(self):
+@@ -52,6 +60,10 @@
+         padded_action[:action_len] = action
+         is_pad = np.zeros(episode_len)
+         is_pad[action_len:] = 1
++        if self.teleports is not None:  # [patch12] hide post-teleport actions the image cannot predict
++            T = self.teleports.get(int(episode_id))
++            if T is not None and start_ts <= T + 1:
++                is_pad[T + 1 - start_ts:] = 1
+ 
+         # new axis for different cameras
+         all_cam_images = []
