@@ -7,12 +7,12 @@ Manipulation with Low-Cost Hardware*, RSS 2023. Original code: <https://github.c
 
 We reproduce ACT on the simulated bimanual cube-transfer task, test the paper's claims, and then
 stress-test two assumptions the task never exercises: **reacting to a scene that changes during the
-episode**, and **robustness of the visual input**. The poster is in [`poster/poster.pdf`](poster/poster.pdf).
+episode**, and **robustness of the visual input**. The poster is maintained separately; the supplied repository snapshot does not contain `poster/poster.pdf`.
 
 ## Main results
 
 All numbers are success rates over 50 test episodes per model (temporal ensemble on), averaged over
-1–3 training seeds. Full per-run results are in [`results/results.csv`](results/results.csv).
+1–3 training seeds. The reproduction, training and visual-robustness results are in [`results/results.csv`](results/results.csv). The corrected horizontal-relocation study is documented separately in [`results/charbel/v3_all_results.csv`](results/charbel/v3_all_results.csv).
 
 **Reproduction.** Official code and hyper-parameters, 50 scripted demonstrations:
 **90.7 ± 2.3 %** over 3 seeds (paper: 86 %).
@@ -31,7 +31,7 @@ All numbers are success rates over 50 test episodes per model (temporal ensemble
 | Inputs | no joints / no image / grayscale | 96 / 10 / 72 |
 | Decoder | 7 layers (released code reads the 1st) / 1 layer | 91 / 93 |
 
-**Reacting to a moved cube.** The cube is teleported to a new position at step 40.
+**Reacting to a moved cube (historical intervention).** The cube was teleported at step 40 using its initially sampled pose, which also introduced an approximately 3 cm vertical lift after the cube had settled. These legacy results are retained for transparency; the corrected V3 study below is our primary horizontal-only benchmark.
 
 | | Success (%) |
 |---|---|
@@ -42,23 +42,44 @@ All numbers are success rates over 50 test episodes per model (temporal ensemble
 Cause: the temporal ensemble gives the largest weight to the oldest chunks, so predictions made
 before the move keep driving the arm.
 
-*Fix at test time* (Charbel Abou Kheir, held-out protocol, 3 seeds × 50 episodes): a two-camera
-detector flags the jump of the red cube and the ensemble is reset.
+**Primary corrected benchmark: inference-time reset (Charbel Abou Kheir).** V3 preserves the cube's *current* height and orientation when relocating its XY position at t=40. We evaluate three baseline ACT checkpoints over 50 held-out episodes per seed (150 per method), with the fixed **12-pixel, two-view detector** and identical initial poses and planned XY targets across methods.
 
-| Cube moved at t = 40 | Success (%) |
-|---|---|
-| Original ensemble | 36.7 |
-| Newer-first weights | 52.0 |
-| **Automatic reset (detector)** | **82.0** |
-| Reset at the known move time (oracle) | 84.0 |
+| Horizontal-only relocation, t=40 | Success | Episodes |
+|---|---:|---:|
+| Original temporal ensemble | 35.3% | 53/150 |
+| Newer-first weighting | 53.3% | 80/150 |
+| **Automatic two-view reset** | **82.7%** | **124/150** |
+| Oracle reset (known event time) | 82.7% | 124/150 |
 
-The detector caught 147/150 moves, with no false alarm in 150 clean episodes.
+Clean success: **86.0% (129/150)** both with and without automatic resetting. Automatic reset detected **150/150 held-out relocations** at the correct observation step with no extra resets. On separate calibration episodes (pose seed 2000), it detected **30/30** fixed relocations and made **0/30** false resets on clean runs.
 
-*Fix in training* (recovery demonstrations): demos in which the expert recovers from a move first
+The automatic detector tracks the red cube in `top` and `angle` camera images using HSV centroid changes, and discards action chunks predicted before an unexpected move. The ACT policy itself still consumes only the `top` camera. The oracle comparison is **aggregate**; the paired main result also showed 71 improvements and no regressions against the original ensemble. This reset extension requires no retraining.
+
+**Horizontal displacement-magnitude robustness** (30 episodes per condition; corrected V3):
+
+| Horizontal shift | Original TE | Automatic reset | Oracle reset | On-time detection |
+|---|---:|---:|---:|---:|
+| 2 cm | 90.0% | 90.0% | 93.3% | 0/30 |
+| 5 cm | 76.7% | 90.0% | 90.0% | 30/30 |
+| 10 cm | 63.3% | 100.0% | 100.0% | 30/30 |
+
+**Randomized-timing robustness** (constant 10 cm XY offset; 30 episodes per window):
+
+| Teleport timestep window | Original TE | Automatic reset | Oracle reset | On-time detection |
+|---|---:|---:|---:|---:|
+| Early 20–50 | 30.0% | 93.3% | 93.3% | 30/30 |
+| Middle 90–130 | 0.0% | 20.0% | 20.0% | 22/30 |
+| Late 180–240 | 3.3% | 3.3% | 3.3% | 24/30 |
+
+Five late episodes had already completed before relocation; two late targets were outside the original cube spawn region. Teleportation zeros cube velocity in all protocols, which can matter during grasping. These are exploratory timing stress tests, not controlled task-phase comparisons. The fixed 12-pixel threshold is not a universal minimum detectable displacement.
+
+**Results provenance:** [V3 results table](results/charbel/v3_all_results.csv), [complete V3 JSON summary](results/charbel/v3_all_results.json), [experimental journal](results/charbel/experiment_journal.md), and [setup/reproducibility instructions](docs/charbel_reproducibility.md). All V3 results passed 78-configuration, 1,500-rollout validation; the full raw per-episode data are in the separate full-project backup, not tracked in Git.
+
+*Fix in training* (recovery demonstrations, evaluated using the earlier intervention protocol): demos in which the expert recovers from a move first
 hurt (identical images precede conflicting actions); masking the post-move actions in the loss
 fixes this (normal 66 → 100 %, moved 36 → 50 %). But a plain model trained on the same number of
 ordinary demos does as well (96 / 46 %, 1 seed), and with the automatic reset it reaches 98 %
-versus 89 % for the recovery model. **The reset is what restores reactivity; more data adds the rest.**
+versus 89 % for the recovery model. **In those earlier training comparisons, resetting produced the main gain; more data contributed additional benefits.** The earlier recovery-model comparisons should not be numerically compared with the corrected V3 benchmark without evaluating those models under the same V3 protocol.
 
 **Visual robustness**
 
@@ -69,16 +90,18 @@ versus 89 % for the recovery model. **The reset is what restores reactivity; mor
 | Gaussian pixel noise | 7 | + noise augmentation (1 seed) | 98 |
 | Blue cube / gray cube | 23 / 6 | random cube colours in training (2 seeds) | 90 / 87 |
 
-**Limitations.** One simulated task, 1–3 seeds per setting, artificial (instantaneous) perturbations.
+**Limitations.** One simulated task, 1–3 seeds per setting, artificial instantaneous perturbations; the V3 reset detector uses an auxiliary `angle` camera unavailable to the top-only policy, and late timing interventions may occur during contact or after success. No corrected-V3 training-model comparison has yet been reported.
 
 ## Repository structure
 
 ```
 act/        ACT code (original MIT licence in act/LICENSE) with our changes, all off by default
 patches/    our changes to the original code, one diff per step
-jobs/       Slurm scripts used to generate data, train and evaluate (Télécom Paris cluster)
-results/    results.csv (every evaluation) and journal.md (chronological lab notebook)
-poster/     poster (LaTeX, Gemini theme) and all its figures
+jobs/       Slurm scripts used to generate data, train and evaluate (including optional combined V3 launchers)
+results/    teammate results.csv and journal.md, plus Charbel’s V3 summary CSV/JSON and journal
+experiments/charbel/    V3 reset implementation and labeled historical OOD/TE evaluators
+docs/       V3 methods, paths, reproducibility and caveats
+poster/     poster (not included in the uploaded ZIP snapshot)
 tools/      scripts that regenerate the poster figures from results/results.csv
 ```
 
@@ -128,14 +151,11 @@ cube moved); results were unchanged within ±2 points.
    sbatch -J cond jobs/eval_cond.sh cube_scripted_baseline_seed0 0 "noqpos blackout dark tint shift noise cubegray"
    sbatch -J move jobs/eval_perturb.sh cube_scripted_baseline_seed0 0 40
    ```
-5. Automatic reset: the evaluator and detector are in Charbel Abou Kheir's repository
-   ([link to be added]); `jobs/eval_handoff.sh` runs our checkpoints through it.
-6. Figures: `python tools/charts.py` regenerates every chart of the poster from `results/results.csv`.
+5. Automatic reset: integrated here under [`experiments/charbel/v3/`](experiments/charbel/v3/). Use [`docs/charbel_reproducibility.md`](docs/charbel_reproducibility.md) for a one-rollout smoke test with `--code-dir act/`, checkpoint setup, and Slurm instructions. **The included `jobs/eval_handoff.sh` is a historical launcher for the earlier evaluation protocol; do not treat it as the corrected V3 experiment.**
+6. Figures: `python tools/charts.py` regenerates teammate figures from `results/results.csv`. Charbel's V3 results live in `results/charbel/v3_all_results.csv` and are not inputs to those existing figure scripts unless explicitly adapted.
 
 ## Credits
 
-ACT code © Tony Z. Zhao et al., MIT licence (`act/LICENSE`). The automatic temporal-ensemble reset,
-its detector and the out-of-distribution position study are by Charbel Abou Kheir; his code is in
-his own repository ([link to be added]).
+ACT code © Tony Z. Zhao et al., MIT licence (`act/LICENSE`). The automatic temporal-ensemble reset, its two-camera HSV detector, V3 benchmark and robustness experiments, and the out-of-distribution position study are by Charbel Abou Kheir (integrated under `experiments/charbel/`). Recovery training, camera-dropout/visual-augmentation and appearance experiments are contributed by Marie-José Tannoury. Both authors contributed to the article study and poster.
 Figures 1, 4 and 5 of the poster (`fig1_aloha`, `fig4_architecture`, `fig5_chunking_te`) are
 taken from Zhao et al. (2023).
