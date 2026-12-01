@@ -1,0 +1,17 @@
+# Add these to the root .gitignore (or append to existing .gitignore)
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.ckpt
+*.pkl
+*.hdf5
+*.h5
+*.tar.gz
+*.tgz
+*.zip
+*.mp4
+checkpoints/
+outputs/
+*.egg-info/
+.ipynb_checkpoints/
